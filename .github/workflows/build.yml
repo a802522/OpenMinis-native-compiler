@@ -1,0 +1,175 @@
+name: Build OpenMinis native compiler v0.3 no SDK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BASE_COMMIT: 91901db77349579890c2449d607a19e93caf5274
+  CHECKPOINT_SHA256: 9ac187ee39dbfa1872a27bc52edfad0a92a82a6cfa90692b9bdf88315edbd650
+  IPA_NAME: OpenMinis-native-compiler-v0.3-noSDK-unsigned.ipa
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: Reassemble checkpoint
+        run: |
+          set -eo pipefail
+          cat shards/checkpoint.zip.part-* > checkpoint.zip
+          echo "$CHECKPOINT_SHA256  checkpoint.zip" | shasum -a 256 -c -
+          mkdir checkpoint
+          ditto -x -k checkpoint.zip checkpoint
+          test -f checkpoint/OpenMinis-native-compiler-v0.3-source.patch
+      - name: Clone exact OpenMinis baseline and apply patch
+        run: |
+          set -eo pipefail
+          git clone https://github.com/OpenMinis/OpenMinis.git OpenMinis
+          cd OpenMinis
+          git checkout "$BASE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$BASE_COMMIT"
+          git submodule update --init --recursive
+          git apply --check ../checkpoint/OpenMinis-native-compiler-v0.3-source.patch
+          git apply ../checkpoint/OpenMinis-native-compiler-v0.3-source.patch
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+          git status --short | head -n 50
+      - name: Restore native dependency cache
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            OpenMinis/deps/frameworks
+            OpenMinis/deps/libs
+            OpenMinis/deps/include
+            OpenMinis/deps/resources
+            OpenMinis/deps/lame-build
+            OpenMinis/build/native-compiler/toolchain
+          key: openminis-deps-v1-91901db-macos26
+      - name: Install and verify build tools
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          go version
+          python3 --version
+          for tool in ninja pkg-config meson; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          brew list llvm >/dev/null 2>&1 || brew install llvm
+          brew list libarchive >/dev/null 2>&1 || brew install libarchive
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          if ! xcrun -sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk iphoneos metal --version
+          ninja --version
+          meson --version
+          pkg-config --version
+      - name: Provision pinned native compiler toolchain with Logos
+        working-directory: OpenMinis
+        run: |
+          set -eo pipefail
+          if [ ! -d build/native-compiler/toolchain/Vendor ]; then
+            python3 scripts/native-compiler/native_compiler.py provision --download --with-logos
+          fi
+          python3 scripts/native-compiler/native_compiler.py check --with-logos
+      - name: Build native dependencies in upstream order
+        working-directory: OpenMinis
+        run: |
+          set -eo pipefail
+          if [ -f deps/lame-build/lib/libmp3lame.a ] && [ -d deps/frameworks/FFmpeg.framework ] && [ -f deps/resources/alpine-rootfs.zip ] && [ -d deps/frameworks/Rclone.xcframework ] && ls deps/libs/*.a >/dev/null 2>&1; then
+            echo "native dependency cache complete"
+          else
+            ./deps/build_lame.sh
+            ./deps/build_ffmpeg.sh
+            ./deps/build_ish.sh
+            ./deps/prepare_alpine_rootfs.sh
+            ./deps/build_rclone_ios.sh
+          fi
+          test -f deps/lame-build/lib/libmp3lame.a
+          test -d deps/frameworks/FFmpeg.framework
+          test -f deps/resources/alpine-rootfs.zip
+          test -d deps/frameworks/Rclone.xcframework
+          ls deps/libs/*.a
+      - name: Save native dependency cache
+        if: always() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            OpenMinis/deps/frameworks
+            OpenMinis/deps/libs
+            OpenMinis/deps/include
+            OpenMinis/deps/resources
+            OpenMinis/deps/lame-build
+            OpenMinis/build/native-compiler/toolchain
+          key: openminis-deps-v1-91901db-macos26
+      - name: Build Minis with native compiler and Logos, no SDK
+        working-directory: OpenMinis
+        run: |
+          set -eo pipefail
+          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MINIS_NATIVE_COMPILER_ENABLED=YES MINIS_NATIVE_LOGOS_ENABLED=YES build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild.log"
+      - name: Verify app bundle contents
+        run: |
+          set -eo pipefail
+          APP="$GITHUB_WORKSPACE/DerivedData/Build/Products/Debug-iphoneos/Minis.app"
+          test -d "$APP"
+          python3 - "$APP" <<'PY' | tee build-info.txt
+          import json
+          import os
+          import plistlib
+          import sys
+          app = sys.argv[1]
+          for name in ["ios_system", "libLLVM", "clang", "lld", "perl"]:
+              path = os.path.join(app, "Frameworks", f"{name}.framework", name)
+              assert os.path.isfile(path), f"missing framework binary: {path}"
+              print(f"framework {name} {os.path.getsize(path)}")
+          for rel in ["NativeCompiler/manifest.json", "NativeCompiler/ClangResource/include/stddef.h", "NativeCompiler/Logos/resource-manifest.json"]:
+              path = os.path.join(app, rel)
+              assert os.path.isfile(path), f"missing resource: {rel}"
+              print(f"resource {rel} {os.path.getsize(path)}")
+          for rel in ["NativeCompiler/Logos", "NativeCompiler/Perl", "NativeCompiler/Notices"]:
+              assert os.path.isdir(os.path.join(app, rel)), f"missing resource dir: {rel}"
+              print(f"resource-dir {rel}")
+          assert not os.path.exists(os.path.join(app, "NativeCompiler", "SDK")), "SDK directory must not be embedded"
+          with open(os.path.join(app, "NativeCompiler", "manifest.json")) as f:
+              manifest = json.load(f)
+          print("manifest", json.dumps(manifest, sort_keys=True))
+          assert manifest.get("sdkVersions") in ([], None), manifest.get("sdkVersions")
+          assert manifest.get("sdkVersion") in ("", None), manifest.get("sdkVersion")
+          assert manifest.get("logosEnabled") is True, manifest.get("logosEnabled")
+          with open(os.path.join(app, "Info.plist"), "rb") as f:
+              info = plistlib.load(f)
+          for key in ["CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "CFBundleExecutable"]:
+              print(key, info.get(key))
+          PY
+          file "$APP/Minis"
+          ls -la "$APP/Frameworks"
+          du -sh "$APP"
+      - name: Package unsigned IPA
+        run: |
+          set -eo pipefail
+          APP="$GITHUB_WORKSPACE/DerivedData/Build/Products/Debug-iphoneos/Minis.app"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME"
+          ls -lh "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME"
+          md5 "$IPA_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinis-native-compiler-v0.3-noSDK-unsigned
+          path: |
+            ${{ env.IPA_NAME }}
+            build-info.txt
+          if-no-files-found: error
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
