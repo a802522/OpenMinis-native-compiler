@@ -1,4 +1,4 @@
-name: Build OpenMinis native compiler v0.4 no SDK
+name: Build OpenMinis native compiler v0.4 no SDK fix1
 on:
   workflow_dispatch:
 permissions:
@@ -6,7 +6,7 @@ permissions:
 env:
   BASE_COMMIT: 91901db77349579890c2449d607a19e93caf5274
   CHECKPOINT_SHA256: 6484e18d670dc34a30354b8b920bc0c44cb25a6154a80bd1b730706efe9bcd39
-  IPA_NAME: OpenMinis-native-compiler-v0.4-noSDK-unsigned.ipa
+  IPA_NAME: OpenMinis-native-compiler-v0.4-noSDK-fix1-unsigned.ipa
 jobs:
   build:
     runs-on: xcode-27
@@ -45,6 +45,40 @@ jobs:
           p.write_text(s)
           print("minimal Swift syntax fix applied")
           PYEOF
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          p = Path("src/ios/Shared/Platform/AppDirectories.swift")
+          s = p.read_text()
+          a = """    static func appGroupContainer(_ groupID: String) -> URL? {
+              #if os(iOS)
+              FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+              #else"""
+          b = """    static func appGroupContainer(_ groupID: String) -> URL? {
+              #if os(iOS)
+              if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+                  return url
+              }
+              let url = applicationSupport.appendingPathComponent("AppGroup", isDirectory: true)
+              try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+              return url
+              #else"""
+          assert s.count(a) == 1, s.count(a)
+          p.write_text(s.replace(a, b))
+          p = Path("src/ios/MinisApp.swift")
+          s = p.read_text()
+          a = '        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.openminis.app")!'
+          b = '        guard let container = AppDirectories.appGroupContainer("group.com.openminis.app") else { return }'
+          assert s.count(a) == 1, s.count(a)
+          p.write_text(s.replace(a, b))
+          print("app group fallback fix applied")
+          PYEOF
+          grep -n 'applicationSupport.appendingPathComponent("AppGroup"' src/ios/Shared/Platform/AppDirectories.swift
+          grep -n 'guard let container = AppDirectories.appGroupContainer' src/ios/MinisApp.swift
+          if grep -RInE 'containerURL\(forSecurityApplicationGroupIdentifier:[^)]*\)!' src/ios --include='*.swift' | grep -v MinisTests; then
+            echo "remaining containerURL force unwrap in main sources"
+            exit 1
+          fi
+          echo "no containerURL force unwrap remains in main sources"
           cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           git status --short | head -n 50
       - name: Restore native dependency cache
@@ -154,6 +188,7 @@ jobs:
           assert manifest.get("sdkVersions") in ([], None), manifest.get("sdkVersions")
           assert manifest.get("sdkVersion") in ("", None), manifest.get("sdkVersion")
           assert manifest.get("logosEnabled") is True, manifest.get("logosEnabled")
+          assert manifest.get("compilerEnabled") is True, manifest.get("compilerEnabled")
           with open(os.path.join(app, "Info.plist"), "rb") as f:
               info = plistlib.load(f)
           for key in ["CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "CFBundleExecutable"]:
@@ -175,7 +210,7 @@ jobs:
           md5 "$IPA_NAME"
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenMinis-native-compiler-v0.4-noSDK-unsigned
+          name: OpenMinis-native-compiler-v0.4-noSDK-fix1-unsigned
           path: |
             ${{ env.IPA_NAME }}
             build-info.txt
