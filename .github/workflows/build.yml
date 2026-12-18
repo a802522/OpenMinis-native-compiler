@@ -1,12 +1,12 @@
-name: Build OpenMinis native compiler v0.3 no SDK
+name: Build OpenMinis native compiler v0.4 no SDK
 on:
   workflow_dispatch:
 permissions:
   contents: read
 env:
   BASE_COMMIT: 91901db77349579890c2449d607a19e93caf5274
-  CHECKPOINT_SHA256: 9ac187ee39dbfa1872a27bc52edfad0a92a82a6cfa90692b9bdf88315edbd650
-  IPA_NAME: OpenMinis-native-compiler-v0.3-noSDK-unsigned.ipa
+  CHECKPOINT_SHA256: 6484e18d670dc34a30354b8b920bc0c44cb25a6154a80bd1b730706efe9bcd39
+  IPA_NAME: OpenMinis-native-compiler-v0.4-noSDK-unsigned.ipa
 jobs:
   build:
     runs-on: macos-26
@@ -23,7 +23,7 @@ jobs:
           echo "$CHECKPOINT_SHA256  checkpoint.zip" | shasum -a 256 -c -
           mkdir checkpoint
           ditto -x -k checkpoint.zip checkpoint
-          test -f checkpoint/OpenMinis-native-compiler-v0.3-source.patch
+          test -f checkpoint/OpenMinis-native-compiler-v0.4-source.patch
       - name: Clone exact OpenMinis baseline and apply patch
         run: |
           set -eo pipefail
@@ -32,8 +32,8 @@ jobs:
           git checkout "$BASE_COMMIT"
           test "$(git rev-parse HEAD)" = "$BASE_COMMIT"
           git submodule update --init --recursive
-          git apply --check ../checkpoint/OpenMinis-native-compiler-v0.3-source.patch
-          git apply ../checkpoint/OpenMinis-native-compiler-v0.3-source.patch
+          git apply --check ../checkpoint/OpenMinis-native-compiler-v0.4-source.patch
+          git apply ../checkpoint/OpenMinis-native-compiler-v0.4-source.patch
           cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           git status --short | head -n 50
       - name: Restore native dependency cache
@@ -161,7 +161,7 @@ jobs:
           md5 "$IPA_NAME"
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenMinis-native-compiler-v0.3-noSDK-unsigned
+          name: OpenMinis-native-compiler-v0.4-noSDK-unsigned
           path: |
             ${{ env.IPA_NAME }}
             build-info.txt
