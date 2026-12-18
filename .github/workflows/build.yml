@@ -50,18 +50,18 @@ jobs:
           p = Path("src/ios/Shared/Platform/AppDirectories.swift")
           s = p.read_text()
           a = """    static func appGroupContainer(_ groupID: String) -> URL? {
-              #if os(iOS)
-              FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
-              #else"""
+                  #if os(iOS)
+                  FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+                  #else"""
           b = """    static func appGroupContainer(_ groupID: String) -> URL? {
-              #if os(iOS)
-              if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+                  #if os(iOS)
+                  if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+                      return url
+                  }
+                  let url = applicationSupport.appendingPathComponent("AppGroup", isDirectory: true)
+                  try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
                   return url
-              }
-              let url = applicationSupport.appendingPathComponent("AppGroup", isDirectory: true)
-              try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-              return url
-              #else"""
+                  #else"""
           assert s.count(a) == 1, s.count(a)
           p.write_text(s.replace(a, b))
           p = Path("src/ios/MinisApp.swift")
