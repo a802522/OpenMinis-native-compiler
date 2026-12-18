@@ -34,6 +34,17 @@ jobs:
           git submodule update --init --recursive
           git apply --check ../checkpoint/OpenMinis-native-compiler-v0.4-source.patch
           git apply ../checkpoint/OpenMinis-native-compiler-v0.4-source.patch
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          p = Path("src/ios/Agent/Chat/AIChatViewModel+SystemPrompt.swift")
+          s = p.read_text()
+          a = "+ PlatformPrompt.hostCommands()\n#if os(iOS)\n"
+          b = "\n#endif\n            + \"minis-open"
+          assert s.count(a) == 1 and s.count(b) == 1, (s.count(a), s.count(b))
+          s = s.replace(a, "+ PlatformPrompt.hostCommands()\n").replace(b, "\n            + \"minis-open")
+          p.write_text(s)
+          print("minimal Swift syntax fix applied")
+          PYEOF
           cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           git status --short | head -n 50
       - name: Restore native dependency cache
